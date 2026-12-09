@@ -3,6 +3,7 @@
 // @name         MZ Event Assistant
 // @namespace    mz.event.assistant
 // @version      1.5.1
+// @author       Esteban Pavón
 // @description  Reclamos automáticos y navegación inteligente MZ 25 Years
 // @match        https://www.managerzone.com/*
 // @grant        GM_getValue
