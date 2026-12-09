@@ -2,7 +2,7 @@
 // ==UserScript==
 // @name         MZ Event Assistant
 // @namespace    mz.event.assistant
-// @version      1.5.1
+// @version      1.5.2
 // @author       Esteban Pavón
 // @description  Reclamos automáticos y navegación inteligente MZ 25 Years
 // @match        https://www.managerzone.com/*
