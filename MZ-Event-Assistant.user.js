@@ -2,7 +2,7 @@
 // ==UserScript==
 // @name         MZ Event Assistant
 // @namespace    mz.event.assistant
-// @version      1.5.3
+// @version      1.5.4
 // @author       Esteban Pavón
 // @updateURL    https://raw.githubusercontent.com/estebanpdf-hereje/mz-event-assistant/main/MZ-Event-Assistant.user.js
 // @downloadURL  https://raw.githubusercontent.com/estebanpdf-hereje/mz-event-assistant/main/MZ-Event-Assistant.user.js
@@ -20,10 +20,18 @@
     const TIMER_ID = 'next-reset-clock';
     const CLAIM_ID = 'claim';
 
+    const HOME_SELECTOR = '#top_item_fa-home a';
+    const EVENT_SELECTOR = 'a[href="/?p=event"]';
+
+    const NAV_INTERVAL = 30 * 60 * 1000;
+    const WAIT_AT_HOME = 15 * 1000;
+    const PRECLAIM_SECONDS = 5 * 60;
+
     const RELOAD_WAIT = 5 * 1000;
     const RELOAD_RETRY = 30 * 1000;
     const MAX_RELOAD_ATTEMPTS = 3;
     const CLAIM_CONFIRM_TIMEOUT = 180 * 1000;
+    const WAIT_AFTER_CLAIM = 3 * 1000;
 
     // ALMACENAMIENTO
     const KEY_HISTORY = 'mz_event_history';
@@ -32,6 +40,8 @@
     const KEY_NAV = 'mz_event_navigation';
     const KEY_ENABLED = 'mz_event_assistant_enabled';
     const KEY_LAST_COUNTER = 'mz_event_last_counter';
+    const KEY_NEXT_NAV = 'mz_event_next_navigation';
+    const KEY_PRECLAIM_DONE = 'mz_event_preclaim_done';
 
     let panel = null;
 
@@ -51,6 +61,7 @@
         if (!element) return null;
 
         const value = element.textContent.trim();
+
         const match = value.match(
             /(?:(\d+)\s*h)?\s*(?:(\d+)\s*m)?\s*(?:(\d+)\s*s)?/i
         );
@@ -126,7 +137,7 @@
 
         panel.innerHTML = `
             <div style="font-size:18px;font-weight:bold;margin-bottom:8px">
-                MZ Event Assistant 1.5.3
+                MZ Event Assistant 1.5.4
             </div>
 
             <div style="font-size:13px">Próximo reinicio:</div>
@@ -145,12 +156,12 @@
             </div>
 
             <div id="mz-navigation" style="font-size:11px">
-                Proceso: Monitoreando evento
+                Navegación: En espera
             </div>
 
             <div id="mz-next-nav"
                  style="font-size:11px;margin-top:6px">
-                Acción al llegar a cero: recargar y reclamar
+                Próxima visita a Home: --
             </div>
 
             <button id="mz-toggle"
@@ -187,6 +198,7 @@
         const seconds = getRemainingSeconds();
         const history = GM_getValue(KEY_HISTORY, []);
         const enabled = GM_getValue(KEY_ENABLED, true);
+        const navigation = GM_getValue(KEY_NAV, { phase: 'idle' });
 
         panel.querySelector('#mz-time').textContent =
             formatTime(seconds);
@@ -200,100 +212,196 @@
         panel.querySelector('#mz-last').textContent =
             `Última reclamación: ${last}`;
 
-        const pending = GM_getValue(KEY_PENDING, null);
+        const navLabels = {
+            idle: 'En espera',
+            to_home: 'Preparando Home',
+            on_home: 'En Home',
+            to_event: 'Esperando regreso',
+            back_event: 'Volviendo al evento'
+        };
 
         panel.querySelector('#mz-navigation').textContent =
-            `Proceso: ${pending
-                ? pending.stage === 'clicked'
-                    ? 'Verificando reclamo'
-                    : 'Preparando reclamación'
-                : 'Monitoreando evento'}`;
+            `Navegación: ${navLabels[navigation.phase] || navigation.phase}`;
+
+        const nextNav = GM_getValue(KEY_NEXT_NAV, null);
+        let nextNavText = '--';
+
+        if (nextNav !== null) {
+            const remaining = Math.max(
+                0,
+                Math.ceil((nextNav - Date.now()) / 1000)
+            );
+
+            nextNavText = formatTime(remaining);
+        }
 
         panel.querySelector('#mz-next-nav').textContent =
-            'Acción al llegar a cero: recargar y reclamar';
+            `Próxima visita a Home: ${nextNavText}`;
 
         panel.querySelector('#mz-toggle').textContent =
             enabled ? 'Pausar automatización' : 'Reanudar automatización';
     }
 
-    // LA NAVEGACIÓN A HOME SE REEMPLAZÓ POR RECARGA DIRECTA DEL EVENTO.
-    function handleNavigation() {
-        GM_setValue(KEY_NAV, { phase: 'idle' });
+    // INICIAR NAVEGACIÓN
+    function startNavigation(reason, delay) {
+        const current = GM_getValue(KEY_NAV, { phase: 'idle' });
+
+        if (current.phase !== 'idle') return false;
+
+        GM_setValue(KEY_NAV, {
+            phase: 'to_home',
+            reason: reason,
+            actionAt: Date.now() + delay
+        });
+
+        updatePanel(reason);
+        return true;
     }
 
-    // RECARGAR EL EVENTO Y RECLAMAR CUANDO EL BOTÓN ESTÉ DISPONIBLE
+    // GESTIONAR NAVEGACIÓN
+    function handleNavigation() {
+        if (!GM_getValue(KEY_ENABLED, true)) return;
+
+        const page = getPage();
+        const nav = GM_getValue(KEY_NAV, { phase: 'idle' });
+        const now = Date.now();
+
+        // EVENTO -> HOME
+        if (page === 'event' && nav.phase === 'to_home') {
+            if (now < nav.actionAt) return;
+
+            const link = document.querySelector(HOME_SELECTOR);
+
+            if (!link) {
+                updatePanel('No se encontró el botón Home');
+                return;
+            }
+
+            GM_setValue(KEY_NAV, {
+                phase: 'on_home',
+                reason: nav.reason,
+                actionAt: now
+            });
+
+            updatePanel('Navegando a Home...');
+            link.click();
+            return;
+        }
+
+        // HOME CARGADO
+        if (page === 'home' && nav.phase === 'on_home') {
+            GM_setValue(KEY_NAV, {
+                phase: 'to_event',
+                reason: nav.reason,
+                actionAt: now + WAIT_AT_HOME
+            });
+
+            updatePanel('En Home. Esperando 15 segundos...');
+            return;
+        }
+
+        // HOME -> EVENTO
+        if (page === 'home' && nav.phase === 'to_event') {
+            if (now < nav.actionAt) return;
+
+            const link = document.querySelector(EVENT_SELECTOR);
+
+            if (!link) {
+                updatePanel('No se encontró el acceso al evento');
+                return;
+            }
+
+            GM_setValue(KEY_NAV, {
+                phase: 'back_event',
+                reason: nav.reason,
+                actionAt: now
+            });
+
+            updatePanel('Volviendo al evento...');
+            link.click();
+            return;
+        }
+
+        // EVENTO CARGADO NUEVAMENTE
+        if (page === 'event' && nav.phase === 'back_event') {
+            GM_setValue(KEY_NAV, { phase: 'idle' });
+            GM_setValue(KEY_NEXT_NAV, now + NAV_INTERVAL);
+
+            updatePanel('Navegación completada. Monitoreando evento.');
+        }
+    }
+
+    // GESTIÓN DE RECLAMACIONES
     function checkClaim(seconds) {
         if (seconds === null) return;
 
         const now = Date.now();
         let pending = GM_getValue(KEY_PENDING, null);
 
-        // CONFIRMAR EL RECLAMO CUANDO EL CONTADOR VUELVE A INICIAR.
-        // LUEGO RECARGAR PARA ACTUALIZAR LOS DATOS VISIBLES.
+        // CONFIRMAR RECLAMACIÓN
         if (pending && pending.stage === 'clicked' && seconds > 60) {
             addHistory('Automática');
 
             GM_setValue(KEY_LAST_RESET, now);
+            GM_setValue(KEY_PRECLAIM_DONE, false);
 
             GM_setValue(KEY_PENDING, {
                 stage: 'post_claim_reload',
-                timestamp: now,
-                attempts: pending.attempts || 1
+                actionAt: now + WAIT_AFTER_CLAIM
             });
 
-            updatePanel(
-                'Reclamación confirmada. Actualizando el evento en 3 segundos...'
-            );
-
-            setTimeout(() => location.reload(), 3000);
+            updatePanel('Reclamación confirmada. Actualizando el evento...');
             return;
         }
 
-        // AL REGRESAR DE LA RECARGA POSTERIOR AL RECLAMO,
-        // LIMPIAR EL ESTADO PENDIENTE.
-        if (pending &&
-            pending.stage === 'post_claim_reload' &&
-            seconds > 60) {
+        // EJECUTAR RECARGA POSTERIOR AL RECLAMO
+        if (pending && pending.stage === 'post_claim_reload') {
+            if (now >= pending.actionAt) {
+                GM_setValue(KEY_PENDING, {
+                    stage: 'post_claim_reload_in_progress'
+                });
 
-            GM_setValue(KEY_PENDING, null);
-            updatePanel('Evento actualizado. Reclamo completado.');
-            return;
-        }
-
-        // SI EL CONTADOR YA NO ESTÁ EN CERO, NO INICIAR OTRO RECLAMO.
-        if (seconds > 0) {
-            if (pending && pending.stage !== 'clicked') {
-                GM_setValue(KEY_PENDING, null);
-
-                updatePanel(
-                    'El contador ya se reinició. Se cancela el intento pendiente.'
-                );
+                updatePanel('Actualizando página después del reclamo...');
+                location.reload();
             }
 
             return;
         }
 
-        // PRIMERA RECARGA AL LLEGAR A CERO.
+        // REGRESO DE LA RECARGA POSTERIOR
+        if (pending && pending.stage === 'post_claim_reload_in_progress') {
+            GM_setValue(KEY_PENDING, null);
+            updatePanel('Reclamo completado. Evento actualizado.');
+            return;
+        }
+
+        // SI EL CONTADOR SE REINICIÓ SIN RECLAMO PENDIENTE
+        if (seconds > 0) {
+            if (pending && pending.stage !== 'clicked') {
+                GM_setValue(KEY_PENDING, null);
+                updatePanel('El contador se reinició. Intento pendiente cancelado.');
+            }
+
+            return;
+        }
+
+        // PRIMERA RECARGA AL LLEGAR A CERO
         if (!pending) {
-            pending = {
+            GM_setValue(KEY_PENDING, {
                 stage: 'reload_wait',
                 timestamp: now,
                 attempts: 1
-            };
+            });
 
-            GM_setValue(KEY_PENDING, pending);
             updatePanel('Contador en cero. Recargando el evento...');
-
             location.reload();
             return;
         }
 
-        // SI YA SE PULSÓ RECLAMAR, ESPERAR CONFIRMACIÓN.
+        // ESPERAR CONFIRMACIÓN DEL CLIC
         if (pending.stage === 'clicked') {
             if (now - pending.timestamp > CLAIM_CONFIRM_TIMEOUT) {
-                updatePanel(
-                    'No se pudo confirmar el reclamo. Se volverá a comprobar tras recargar.'
-                );
+                updatePanel('No se confirmó el reclamo. Reintentando comprobación...');
 
                 GM_setValue(KEY_PENDING, {
                     stage: 'reload_wait',
@@ -307,53 +415,44 @@
             return;
         }
 
-        // ESPERAR 5 SEGUNDOS DESPUÉS DE LA RECARGA.
-        if (now - pending.timestamp < RELOAD_WAIT) {
-            updatePanel(
-                'Evento recargado. Esperando 5 segundos para habilitar Reclamar...'
-            );
+        // ESPERAR 5 SEGUNDOS DESPUÉS DE RECARGAR
+        if (pending.stage === 'reload_wait') {
+            if (now - pending.timestamp < RELOAD_WAIT) {
+                updatePanel('Evento recargado. Esperando habilitación de Reclamar...');
+                return;
+            }
 
-            return;
-        }
+            const button = document.getElementById(CLAIM_ID);
 
-        // COMPROBAR SI EL BOTÓN ESTÁ HABILITADO.
-        const button = document.getElementById(CLAIM_ID);
+            if (isClaimEnabled(button)) {
+                GM_setValue(KEY_PENDING, {
+                    stage: 'clicked',
+                    timestamp: now,
+                    attempts: pending.attempts || 1
+                });
 
-        if (isClaimEnabled(button)) {
-            GM_setValue(KEY_PENDING, {
-                stage: 'clicked',
-                timestamp: now,
-                attempts: pending.attempts || 1
-            });
+                updatePanel('Botón habilitado. Ejecutando reclamación...');
+                button.click();
+                return;
+            }
 
-            updatePanel('Botón habilitado. Ejecutando reclamación...');
+            if ((pending.attempts || 1) >= MAX_RELOAD_ATTEMPTS) {
+                GM_setValue(KEY_PENDING, null);
 
-            button.click();
-            return;
-        }
+                updatePanel('Botón deshabilitado tras 3 intentos. Revisar manualmente.');
+                return;
+            }
 
-        // SI EL BOTÓN SIGUE BLOQUEADO, LIMITAR LOS INTENTOS.
-        if ((pending.attempts || 1) >= MAX_RELOAD_ATTEMPTS) {
-            GM_setValue(KEY_PENDING, null);
+            if (now - pending.timestamp >= RELOAD_RETRY) {
+                GM_setValue(KEY_PENDING, {
+                    stage: 'reload_wait',
+                    timestamp: now,
+                    attempts: (pending.attempts || 1) + 1
+                });
 
-            updatePanel(
-                'El botón sigue deshabilitado tras 3 recargas. Revisar manualmente.'
-            );
-
-            return;
-        }
-
-        // VOLVER A RECARGAR DESPUÉS DE 30 SEGUNDOS.
-        if (now - pending.timestamp >= RELOAD_RETRY) {
-            GM_setValue(KEY_PENDING, {
-                stage: 'reload_wait',
-                timestamp: now,
-                attempts: (pending.attempts || 1) + 1
-            });
-
-            updatePanel('El botón sigue deshabilitado. Recargando nuevamente...');
-
-            location.reload();
+                updatePanel('Botón deshabilitado. Recargando nuevamente...');
+                location.reload();
+            }
         }
     }
 
@@ -371,11 +470,37 @@
             addHistory('Reinicio detectado');
 
             GM_setValue(KEY_LAST_RESET, Date.now());
+            GM_setValue(KEY_PRECLAIM_DONE, false);
 
             updatePanel('Nuevo ciclo detectado.');
         }
 
         GM_setValue(KEY_LAST_COUNTER, seconds);
+    }
+
+    // NAVEGACIÓN PREVENTIVA A 5 MINUTOS
+    function checkPreclaimNavigation(seconds) {
+        if (seconds === null) return;
+
+        if (
+            seconds <= PRECLAIM_SECONDS &&
+            seconds > 30 &&
+            !GM_getValue(KEY_PRECLAIM_DONE, false)
+        ) {
+            const nav = GM_getValue(KEY_NAV, { phase: 'idle' });
+
+            if (nav.phase === 'idle') {
+                const started = startNavigation(
+                    'Preparando próximo reclamo...',
+                    0
+                );
+
+                if (started) {
+                    GM_setValue(KEY_PRECLAIM_DONE, true);
+                    updatePanel('Navegación preventiva antes del reclamo.');
+                }
+            }
+        }
     }
 
     // MONITOREO PRINCIPAL
@@ -398,6 +523,27 @@
 
         checkExternalReset(seconds);
         checkClaim(seconds);
+        checkPreclaimNavigation(seconds);
+
+        // PROGRAMAR PRIMERA VISITA PERIÓDICA
+        let nextNav = GM_getValue(KEY_NEXT_NAV, null);
+
+        if (nextNav === null) {
+            nextNav = Date.now() + NAV_INTERVAL;
+            GM_setValue(KEY_NEXT_NAV, nextNav);
+        }
+
+        // VISITA A HOME CADA 30 MINUTOS.
+        // EVITARLA SI FALTAN 10 MINUTOS O MENOS PARA EL REINICIO.
+        const nav = GM_getValue(KEY_NAV, { phase: 'idle' });
+
+        if (
+            nav.phase === 'idle' &&
+            Date.now() >= nextNav &&
+            seconds > 600
+        ) {
+            startNavigation('Mantenimiento cada 30 minutos...', 0);
+        }
 
         updatePanel();
     }
@@ -406,7 +552,12 @@
     function init() {
         createPanel();
 
-        GM_setValue(KEY_NAV, { phase: 'idle' });
+        if (
+            GM_getValue(KEY_NEXT_NAV, null) === null &&
+            getPage() === 'event'
+        ) {
+            GM_setValue(KEY_NEXT_NAV, Date.now() + NAV_INTERVAL);
+        }
 
         tick();
         setInterval(tick, 1000);
