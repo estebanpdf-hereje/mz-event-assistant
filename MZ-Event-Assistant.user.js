@@ -2,11 +2,11 @@
 // ==UserScript==
 // @name         MZ Event Assistant
 // @namespace    mz.event.assistant
-// @version      1.5.4
+// @version      1.5.5
 // @author       Esteban Pavón
 // @updateURL    https://raw.githubusercontent.com/estebanpdf-hereje/mz-event-assistant/main/MZ-Event-Assistant.user.js
 // @downloadURL  https://raw.githubusercontent.com/estebanpdf-hereje/mz-event-assistant/main/MZ-Event-Assistant.user.js
-// @description  Reclamos automáticos y navegación inteligente MZ 25 Years
+// @description  Reclamos automáticos con temporizadores variables MZ 25 Years
 // @match        https://www.managerzone.com/*
 // @grant        GM_getValue
 // @grant        GM_setValue
@@ -23,8 +23,12 @@
     const HOME_SELECTOR = '#top_item_fa-home a';
     const EVENT_SELECTOR = 'a[href="/?p=event"]';
 
-    const NAV_INTERVAL = 30 * 60 * 1000;
-    const WAIT_AT_HOME = 15 * 1000;
+    // INTERVALOS VARIABLES
+    const NAV_INTERVAL_MIN = 15 * 60 * 1000; // 15 minutos
+    const NAV_INTERVAL_MAX = 30 * 60 * 1000; // 30 minutos
+    const WAIT_AT_HOME = 15 * 1000; // permanencia fija en Home
+    const CLAIM_DELAY_MIN = 2 * 60 * 1000; // 2 minutos
+    const CLAIM_DELAY_MAX = 8 * 60 * 1000; // 8 minutos
     const PRECLAIM_SECONDS = 5 * 60;
 
     const RELOAD_WAIT = 5 * 1000;
@@ -71,6 +75,19 @@
         return Number(match[1] || 0) * 3600 +
             Number(match[2] || 0) * 60 +
             Number(match[3] || 0);
+    }
+
+    // GENERAR UN ENTERO ALEATORIO ENTRE MÍNIMO Y MÁXIMO (INCLUSIVE)
+    function randomBetween(min, max) {
+        return Math.floor(Math.random() * (max - min + 1)) + min;
+    }
+
+    // PROGRAMAR LA PRÓXIMA VISITA A HOME Y GUARDARLA
+    function scheduleNextNavigation(from = Date.now()) {
+        const interval = randomBetween(NAV_INTERVAL_MIN, NAV_INTERVAL_MAX);
+        const next = from + interval;
+        GM_setValue(KEY_NEXT_NAV, next);
+        return next;
     }
 
     // FORMATEAR TIEMPO
@@ -122,9 +139,9 @@
             right: 12px !important;
             bottom: 12px !important;
             z-index: 999999 !important;
-            width: 280px !important;
-            min-width: 280px !important;
-            max-width: 280px !important;
+            width: 200px !important;
+            min-width: 200px !important;
+            max-width: 200px !important;
             box-sizing: border-box !important;
             background: rgba(32, 43, 58, 0.97) !important;
             color: white !important;
@@ -137,7 +154,7 @@
 
         panel.innerHTML = `
             <div style="font-size:18px;font-weight:bold;margin-bottom:8px">
-                MZ Event Assistant 1.5.4
+                MZ Event Assistant 1.5.5
             </div>
 
             <div style="font-size:13px">Próximo reinicio:</div>
@@ -149,6 +166,10 @@
 
             <div id="mz-status" style="font-size:12px;margin-bottom:7px">
                 Iniciando...
+            </div>
+
+            <div id="mz-claim-wait" style="font-size:11px;margin-bottom:6px">
+                Espera para reclamar: --
             </div>
 
             <div id="mz-last" style="font-size:11px;margin-bottom:6px">
@@ -211,6 +232,19 @@
 
         panel.querySelector('#mz-last').textContent =
             `Última reclamación: ${last}`;
+
+        const pending = GM_getValue(KEY_PENDING, null);
+        let claimWaitText = 'No programada';
+        if (pending && pending.stage === 'random_wait' && pending.actionAt) {
+            const remaining = Math.max(0, Math.ceil((pending.actionAt - Date.now()) / 1000));
+            claimWaitText = formatTime(remaining);
+        } else if (pending && pending.stage === 'reload_wait') {
+            claimWaitText = 'Preparando reclamo';
+        } else if (pending && pending.stage === 'clicked') {
+            claimWaitText = 'Verificando reclamo';
+        }
+        panel.querySelector('#mz-claim-wait').textContent =
+            `Espera para reclamar: ${claimWaitText}`;
 
         const navLabels = {
             idle: 'En espera',
@@ -325,7 +359,7 @@
         // EVENTO CARGADO NUEVAMENTE
         if (page === 'event' && nav.phase === 'back_event') {
             GM_setValue(KEY_NAV, { phase: 'idle' });
-            GM_setValue(KEY_NEXT_NAV, now + NAV_INTERVAL);
+            scheduleNextNavigation(now);
 
             updatePanel('Navegación completada. Monitoreando evento.');
         }
@@ -385,15 +419,36 @@
             return;
         }
 
-        // PRIMERA RECARGA AL LLEGAR A CERO
+        // PROGRAMAR UNA ESPERA ALEATORIA AL LLEGAR A CERO
         if (!pending) {
+            const delay = randomBetween(CLAIM_DELAY_MIN, CLAIM_DELAY_MAX);
             GM_setValue(KEY_PENDING, {
-                stage: 'reload_wait',
+                stage: 'random_wait',
                 timestamp: now,
+                actionAt: now + delay,
+                delay: delay,
                 attempts: 1
             });
 
-            updatePanel('Contador en cero. Recargando el evento...');
+            updatePanel(`Contador en cero. Reclamo programado dentro de ${Math.ceil(delay / 60000)} minutos.`);
+            return;
+        }
+
+        // AL TERMINAR LA ESPERA, RECARGAR PARA VERIFICAR EL BOTÓN
+        if (pending.stage === 'random_wait') {
+            if (now < pending.actionAt) {
+                const remaining = Math.max(0, Math.ceil((pending.actionAt - now) / 1000));
+                updatePanel(`Esperando antes de reclamar: ${formatTime(remaining)}`);
+                return;
+            }
+
+            GM_setValue(KEY_PENDING, {
+                stage: 'reload_wait',
+                timestamp: now,
+                attempts: pending.attempts || 1
+            });
+
+            updatePanel('Espera finalizada. Recargando para verificar el botón...');
             location.reload();
             return;
         }
@@ -525,15 +580,14 @@
         checkClaim(seconds);
         checkPreclaimNavigation(seconds);
 
-        // PROGRAMAR PRIMERA VISITA PERIÓDICA
+        // PROGRAMAR PRIMERA VISITA PERIÓDICA CON INTERVALO ALEATORIO
         let nextNav = GM_getValue(KEY_NEXT_NAV, null);
 
         if (nextNav === null) {
-            nextNav = Date.now() + NAV_INTERVAL;
-            GM_setValue(KEY_NEXT_NAV, nextNav);
+            nextNav = scheduleNextNavigation();
         }
 
-        // VISITA A HOME CADA 30 MINUTOS.
+        // VISITA A HOME CADA 15 A 30 MINUTOS.
         // EVITARLA SI FALTAN 10 MINUTOS O MENOS PARA EL REINICIO.
         const nav = GM_getValue(KEY_NAV, { phase: 'idle' });
 
@@ -542,7 +596,7 @@
             Date.now() >= nextNav &&
             seconds > 600
         ) {
-            startNavigation('Mantenimiento cada 30 minutos...', 0);
+            startNavigation('Mantenimiento periódico (15 a 30 minutos)...', 0);
         }
 
         updatePanel();
@@ -556,7 +610,7 @@
             GM_getValue(KEY_NEXT_NAV, null) === null &&
             getPage() === 'event'
         ) {
-            GM_setValue(KEY_NEXT_NAV, Date.now() + NAV_INTERVAL);
+            scheduleNextNavigation();
         }
 
         tick();
