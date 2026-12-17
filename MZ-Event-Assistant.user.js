@@ -2,11 +2,11 @@
 // ==UserScript==
 // @name         MZ Event Assistant
 // @namespace    mz.event.assistant
-// @version      1.5.7
+// @version      1.5.8
 // @author       Esteban Pavón
 // @updateURL    https://raw.githubusercontent.com/estebanpdf-hereje/mz-event-assistant/main/MZ-Event-Assistant.user.js
 // @downloadURL  https://raw.githubusercontent.com/estebanpdf-hereje/mz-event-assistant/main/MZ-Event-Assistant.user.js
-// @description  Reclamos automáticos con temporizadores variables MZ 25 Years
+// @description  Reclamos automáticos y navegación programada MZ 25 Years
 // @match        https://www.managerzone.com/*
 // @grant        GM_getValue
 // @grant        GM_setValue
@@ -21,12 +21,15 @@
     const CLAIM_ID = 'claim';
 
     const HOME_SELECTOR = '#top_item_fa-home a';
+    const CLUB_SELECTOR = 'a[href="/?p=team"]';
+    const MATCHES_SELECTOR = 'a[href="/?p=match&sub=scheduled"]';
     const EVENT_SELECTOR = 'a[href="/?p=event"]';
 
     // INTERVALOS VARIABLES
-    const NAV_INTERVAL_MIN = 15 * 60 * 1000; // 15 minutos
-    const NAV_INTERVAL_MAX = 30 * 60 * 1000; // 30 minutos
-    const WAIT_AT_HOME = 15 * 1000; // permanencia fija en Home
+    const NAV_INTERVAL_MIN = 8 * 60 * 1000; // 8 minutos
+    const NAV_INTERVAL_MAX = 12 * 60 * 1000; // 12 minutos
+    const WAIT_AT_TARGET_MIN = 8 * 1000; // permanencia mínima en la sección
+    const WAIT_AT_TARGET_MAX = 15 * 1000; // permanencia máxima en la sección
     const CLAIM_DELAY_MIN = 2 * 60 * 1000; // 2 minutos
     const CLAIM_DELAY_MAX = 8 * 60 * 1000; // 8 minutos
     const PRECLAIM_SECONDS = 5 * 60;
@@ -46,6 +49,8 @@
     const KEY_LAST_COUNTER = 'mz_event_last_counter';
     const KEY_NEXT_NAV = 'mz_event_next_navigation';
     const KEY_PRECLAIM_DONE = 'mz_event_preclaim_done';
+    const KEY_LAST_NAV_TARGET = 'mz_event_last_nav_target';
+    const KEY_NAV_VERSION = 'mz_event_navigation_version';
 
     let panel = null;
 
@@ -54,6 +59,10 @@
         const p = new URLSearchParams(location.search).get('p');
 
         if (p === 'event') return 'event';
+        if (p === 'team') return 'club';
+        if (p === 'match' && new URLSearchParams(location.search).get('sub') === 'scheduled') {
+            return 'matches';
+        }
         if (p === 'clubhouse' || !p) return 'home';
 
         return 'other';
@@ -82,12 +91,30 @@
         return Math.floor(Math.random() * (max - min + 1)) + min;
     }
 
-    // PROGRAMAR LA PRÓXIMA VISITA A HOME Y GUARDARLA
+    // PROGRAMAR LA PRÓXIMA NAVEGACIÓN Y GUARDARLA
     function scheduleNextNavigation(from = Date.now()) {
         const interval = randomBetween(NAV_INTERVAL_MIN, NAV_INTERVAL_MAX);
         const next = from + interval;
         GM_setValue(KEY_NEXT_NAV, next);
         return next;
+    }
+
+    // Elegir una sección al azar, evitando repetir la misma dos veces seguidas.
+    function chooseNavigationTarget() {
+        const previous = GM_getValue(KEY_LAST_NAV_TARGET, null);
+        const targets = ['home', 'club', 'matches'].filter(target => target !== previous);
+        const target = targets[randomBetween(0, targets.length - 1)];
+        GM_setValue(KEY_LAST_NAV_TARGET, target);
+        return target;
+    }
+
+    function getTargetInfo(target) {
+        const targets = {
+            home: { page: 'home', selector: HOME_SELECTOR, label: 'Home' },
+            club: { page: 'club', selector: CLUB_SELECTOR, label: 'Club' },
+            matches: { page: 'matches', selector: MATCHES_SELECTOR, label: 'Partidos' }
+        };
+        return targets[target] || targets.home;
     }
 
     // FORMATEAR TIEMPO
@@ -154,7 +181,7 @@
 
         panel.innerHTML = `
             <div style="font-size:18px;font-weight:bold;margin-bottom:8px">
-                MZ Event Assistant 1.5.7
+                MZ Event Assistant 1.5.8
             </div>
 
             <div style="font-size:13px">Próximo reinicio:</div>
@@ -182,7 +209,7 @@
 
             <div id="mz-next-nav"
                  style="font-size:11px;margin-top:6px">
-                Próxima visita a Home: --
+                Próxima navegación: --
             </div>
 
             <div id="mz-shortcuts" style="display:flex;gap:5px;margin-top:10px">
@@ -254,14 +281,21 @@
 
         const navLabels = {
             idle: 'En espera',
+            to_target: 'Preparando visita',
+            on_target: 'En sección',
+            to_event: 'Esperando regreso al evento',
+            back_event: 'Volviendo al evento',
+            // Estados conservados para compatibilidad con datos de la versión 1.5.7.
             to_home: 'Preparando Home',
-            on_home: 'En Home',
-            to_event: 'Esperando regreso',
-            back_event: 'Volviendo al evento'
+            on_home: 'En Home'
         };
 
+        const navigationLabel = navigation.phase === 'on_target'
+            ? `En ${getTargetInfo(navigation.target).label}`
+            : (navLabels[navigation.phase] || navigation.phase);
+
         panel.querySelector('#mz-navigation').textContent =
-            `Navegación: ${navLabels[navigation.phase] || navigation.phase}`;
+            `Navegación: ${navigationLabel}`;
 
         const nextNav = GM_getValue(KEY_NEXT_NAV, null);
         let nextNavText = '--';
@@ -276,20 +310,21 @@
         }
 
         panel.querySelector('#mz-next-nav').textContent =
-            `Próxima visita a Home: ${nextNavText}`;
+            `Próxima navegación: ${nextNavText}`;
 
         panel.querySelector('#mz-toggle').textContent =
             enabled ? 'Pausar automatización' : 'Reanudar automatización';
     }
 
-    // INICIAR NAVEGACIÓN
-    function startNavigation(reason, delay) {
+    // INICIAR NAVEGACIÓN HACIA UNA SECCIÓN
+    function startNavigation(reason, delay, target = 'home') {
         const current = GM_getValue(KEY_NAV, { phase: 'idle' });
 
         if (current.phase !== 'idle') return false;
 
         GM_setValue(KEY_NAV, {
-            phase: 'to_home',
+            phase: 'to_target',
+            target: target,
             reason: reason,
             actionAt: Date.now() + delay
         });
@@ -298,7 +333,7 @@
         return true;
     }
 
-    // GESTIONAR NAVEGACIÓN
+    // GESTIONAR EL RECORRIDO: EVENTO -> SECCIÓN -> EVENTO
     function handleNavigation() {
         if (!GM_getValue(KEY_ENABLED, true)) return;
 
@@ -306,79 +341,87 @@
         let nav = GM_getValue(KEY_NAV, { phase: 'idle' });
         const now = Date.now();
 
-        // RECUPERACIÓN: si estamos en EVENTO pero quedó guardada la fase
-        // to_event, la navegación anterior quedó desincronizada (por ejemplo,
-        // se volvió manualmente al evento o el enlace no cambió de página).
-        // Se libera el estado y se programa una nueva visita aleatoria.
-        if (page === 'event' && nav.phase === 'to_event') {
-            GM_setValue(KEY_NAV, { phase: 'idle' });
-            scheduleNextNavigation(now);
-            updatePanel('Navegación recuperada. Próxima visita programada.');
-            nav = { phase: 'idle' };
+        // Migrar estados que pudieran haber quedado guardados por la versión 1.5.7.
+        if (nav.phase === 'to_home') {
+            nav = { ...nav, phase: 'to_target', target: 'home' };
+            GM_setValue(KEY_NAV, nav);
+        } else if (nav.phase === 'on_home') {
+            nav = { ...nav, phase: 'on_target', target: 'home' };
+            GM_setValue(KEY_NAV, nav);
         }
 
-        // EVENTO -> HOME
-        if (page === 'event' && nav.phase === 'to_home') {
+        // EVENTO -> SECCIÓN ELEGIDA
+        if (page === 'event' && nav.phase === 'to_target') {
             if (now < nav.actionAt) return;
 
-            const link = document.querySelector(HOME_SELECTOR);
+            const target = getTargetInfo(nav.target);
+            const link = document.querySelector(target.selector);
 
             if (!link) {
-                updatePanel('No se encontró el botón Home');
+                updatePanel(`No se encontró el acceso a ${target.label}. Se reintentará.`);
                 return;
             }
 
             GM_setValue(KEY_NAV, {
-                phase: 'on_home',
+                phase: 'on_target',
+                target: nav.target,
                 reason: nav.reason,
                 actionAt: now
             });
 
-            updatePanel('Navegando a Home...');
+            updatePanel(`Abriendo ${target.label}...`);
             link.click();
             return;
         }
 
-        // HOME CARGADO
-        if (page === 'home' && nav.phase === 'on_home') {
+        // SECCIÓN CARGADA: ESPERAR UN TIEMPO VARIABLE
+        if (nav.phase === 'on_target' && page === getTargetInfo(nav.target).page) {
+            const wait = randomBetween(WAIT_AT_TARGET_MIN, WAIT_AT_TARGET_MAX);
             GM_setValue(KEY_NAV, {
                 phase: 'to_event',
+                target: nav.target,
                 reason: nav.reason,
-                actionAt: now + WAIT_AT_HOME
+                actionAt: now + wait
             });
-
-            updatePanel('En Home. Esperando 15 segundos...');
+            updatePanel(`En ${getTargetInfo(nav.target).label}. Regreso en unos segundos.`);
             return;
         }
 
-        // HOME -> EVENTO
-        if (page === 'home' && nav.phase === 'to_event') {
+        // SECCIÓN -> EVENTO
+        if (nav.phase === 'to_event' && page === getTargetInfo(nav.target).page) {
             if (now < nav.actionAt) return;
 
             const link = document.querySelector(EVENT_SELECTOR);
-
             if (!link) {
-                updatePanel('No se encontró el acceso al evento');
+                updatePanel('No se encontró el acceso al Evento. Se reintentará.');
                 return;
             }
 
             GM_setValue(KEY_NAV, {
                 phase: 'back_event',
+                target: nav.target,
                 reason: nav.reason,
                 actionAt: now
             });
 
-            updatePanel('Volviendo al evento...');
+            updatePanel('Volviendo al Evento...');
             link.click();
             return;
         }
 
-        // EVENTO CARGADO NUEVAMENTE
+        // EVENTO CARGADO NUEVAMENTE: FINALIZAR Y PROGRAMAR EL PRÓXIMO RECORRIDO
         if (page === 'event' && nav.phase === 'back_event') {
             GM_setValue(KEY_NAV, { phase: 'idle' });
             scheduleNextNavigation(now);
+            updatePanel('Recorrido completado. Monitoreando el Evento.');
+            return;
+        }
 
-            updatePanel('Navegación completada. Monitoreando evento.');
+        // Si se regresó manualmente al Evento durante una visita, recuperar el estado.
+        if (page === 'event' && (nav.phase === 'on_target' || nav.phase === 'to_event')) {
+            GM_setValue(KEY_NAV, { phase: 'idle' });
+            scheduleNextNavigation(now);
+            updatePanel('Navegación restablecida. Próximo recorrido programado.');
         }
     }
 
@@ -564,7 +607,8 @@
             if (nav.phase === 'idle') {
                 const started = startNavigation(
                     'Preparando próximo reclamo...',
-                    0
+                    0,
+                    'home'
                 );
 
                 if (started) {
@@ -604,8 +648,8 @@
             nextNav = scheduleNextNavigation();
         }
 
-        // VISITA A HOME CADA 15 A 30 MINUTOS.
-        // EVITARLA SI FALTAN 10 MINUTOS O MENOS PARA EL REINICIO.
+        // RECORRIDO AUTOMÁTICO POR HOME, CLUB O PARTIDOS CADA 8 A 12 MINUTOS.
+        // Se inicia solo cuando faltan más de 10 minutos para el reinicio.
         const nav = GM_getValue(KEY_NAV, { phase: 'idle' });
 
         if (
@@ -613,7 +657,9 @@
             Date.now() >= nextNav &&
             seconds > 600
         ) {
-            startNavigation('Mantenimiento periódico (15 a 30 minutos)...', 0);
+            const target = chooseNavigationTarget();
+            const label = getTargetInfo(target).label;
+            startNavigation(`Navegación programada: ${label} (8 a 12 minutos).`, 0, target);
         }
 
         updatePanel();
@@ -621,12 +667,19 @@
 
     // INICIO
     function init() {
+        // Al instalar 1.5.8, renovar el primer intervalo para usar el nuevo rango 8–12 min.
+        const navVersion = GM_getValue(KEY_NAV_VERSION, null);
+        if (navVersion !== '1.5.8') {
+            GM_setValue(KEY_NAV_VERSION, '1.5.8');
+            const savedNavigation = GM_getValue(KEY_NAV, { phase: 'idle' });
+            if (!savedNavigation || savedNavigation.phase === 'idle') {
+                scheduleNextNavigation();
+            }
+        }
+
         createPanel();
 
-        if (
-            GM_getValue(KEY_NEXT_NAV, null) === null &&
-            getPage() === 'event'
-        ) {
+        if (GM_getValue(KEY_NEXT_NAV, null) === null) {
             scheduleNextNavigation();
         }
 
