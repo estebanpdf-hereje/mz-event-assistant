@@ -2,7 +2,7 @@
 // ==UserScript==
 // @name         MZ Event Assistant
 // @namespace    mz.event.assistant
-// @version      1.5.6
+// @version      1.5.7
 // @author       Esteban Pavón
 // @updateURL    https://raw.githubusercontent.com/estebanpdf-hereje/mz-event-assistant/main/MZ-Event-Assistant.user.js
 // @downloadURL  https://raw.githubusercontent.com/estebanpdf-hereje/mz-event-assistant/main/MZ-Event-Assistant.user.js
@@ -154,7 +154,7 @@
 
         panel.innerHTML = `
             <div style="font-size:18px;font-weight:bold;margin-bottom:8px">
-                MZ Event Assistant 1.5.6
+                MZ Event Assistant 1.5.7
             </div>
 
             <div style="font-size:13px">Próximo reinicio:</div>
@@ -183,6 +183,12 @@
             <div id="mz-next-nav"
                  style="font-size:11px;margin-top:6px">
                 Próxima visita a Home: --
+            </div>
+
+            <div id="mz-shortcuts" style="display:flex;gap:5px;margin-top:10px">
+                <a href="/" style="flex:1;text-align:center;padding:7px 4px;background:#526b85;color:white;text-decoration:none;border-radius:4px;font-size:11px">Home</a>
+                <a href="/?p=team" style="flex:1;text-align:center;padding:7px 4px;background:#526b85;color:white;text-decoration:none;border-radius:4px;font-size:11px">Club</a>
+                <a href="/?p=match&sub=scheduled" style="flex:1;text-align:center;padding:7px 4px;background:#526b85;color:white;text-decoration:none;border-radius:4px;font-size:11px">Partidos</a>
             </div>
 
             <button id="mz-toggle"
