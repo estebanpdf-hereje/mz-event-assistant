@@ -2,7 +2,7 @@
 // ==UserScript==
 // @name         MZ Event Assistant
 // @namespace    mz.event.assistant
-// @version      1.5.5
+// @version      1.5.6
 // @author       Esteban Pavón
 // @updateURL    https://raw.githubusercontent.com/estebanpdf-hereje/mz-event-assistant/main/MZ-Event-Assistant.user.js
 // @downloadURL  https://raw.githubusercontent.com/estebanpdf-hereje/mz-event-assistant/main/MZ-Event-Assistant.user.js
@@ -139,9 +139,9 @@
             right: 12px !important;
             bottom: 12px !important;
             z-index: 999999 !important;
-            width: 200px !important;
-            min-width: 200px !important;
-            max-width: 200px !important;
+            width: 280px !important;
+            min-width: 280px !important;
+            max-width: 280px !important;
             box-sizing: border-box !important;
             background: rgba(32, 43, 58, 0.97) !important;
             color: white !important;
@@ -154,7 +154,7 @@
 
         panel.innerHTML = `
             <div style="font-size:18px;font-weight:bold;margin-bottom:8px">
-                MZ Event Assistant 1.5.5
+                MZ Event Assistant 1.5.6
             </div>
 
             <div style="font-size:13px">Próximo reinicio:</div>
@@ -297,8 +297,19 @@
         if (!GM_getValue(KEY_ENABLED, true)) return;
 
         const page = getPage();
-        const nav = GM_getValue(KEY_NAV, { phase: 'idle' });
+        let nav = GM_getValue(KEY_NAV, { phase: 'idle' });
         const now = Date.now();
+
+        // RECUPERACIÓN: si estamos en EVENTO pero quedó guardada la fase
+        // to_event, la navegación anterior quedó desincronizada (por ejemplo,
+        // se volvió manualmente al evento o el enlace no cambió de página).
+        // Se libera el estado y se programa una nueva visita aleatoria.
+        if (page === 'event' && nav.phase === 'to_event') {
+            GM_setValue(KEY_NAV, { phase: 'idle' });
+            scheduleNextNavigation(now);
+            updatePanel('Navegación recuperada. Próxima visita programada.');
+            nav = { phase: 'idle' };
+        }
 
         // EVENTO -> HOME
         if (page === 'event' && nav.phase === 'to_home') {
